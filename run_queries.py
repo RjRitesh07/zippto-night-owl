@@ -7,7 +7,7 @@ root = Path(__file__).parent
 os.chdir(root / "data")          # the SQL reads the CSVs from here
 con = duckdb.connect()
 
-for name in ["01_cleaning.sql", "02_questions.sql"]:
+for name in ["cleaning.sql", "questions.sql"]:
     print(f"\n===== {name} =====")
     for st in con.extract_statements((root / name).read_text(encoding="utf-8")):
         result = con.execute(st)
