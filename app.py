@@ -49,7 +49,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Verified fallback datasets matching economics.py and experiment.py
+# Verified results from economics.py and experiment.py (not affected by filters)
 HOUR_BAND_DF = pd.DataFrame(
     {
         "hour_band": ["1) 00-04 night", "3) 06-12", "4) 12-18", "5) 18-24"],
@@ -95,44 +95,48 @@ ADJUSTED_EFFECTS_DF = pd.DataFrame(
     }
 )
 
-PARQUET_PATH = Path(__file__).parent / "dashboard_data.parquet"
-
-
 @st.cache_data
-def load_parquet_info(path: Path) -> dict:
-    if not path.exists():
-        return {"loaded": False, "rows": 0, "columns": []}
-    df = pd.read_parquet(path)
-    return {"loaded": True, "rows": len(df), "columns": list(df.columns)}
+def load():
+    return pd.read_parquet(Path(__file__).parent / "dashboard_data.parquet")
 
 
-parquet_info = load_parquet_info(PARQUET_PATH)
+df = load()
+NIGHT = "00-04 night"
 
-# Sidebar controls
+# Sidebar filters
 st.sidebar.title("Filters & View")
-selected_cities = st.sidebar.multiselect(
-    "Cities",
-    options=CITY_DF["city"].tolist(),
-    default=CITY_DF["city"].tolist(),
-)
-selected_bands = st.sidebar.multiselect(
-    "Hour bands",
-    options=HOUR_BAND_DF["hour_band"].tolist(),
-    default=HOUR_BAND_DF["hour_band"].tolist(),
-)
-include_refund_sensitivity = st.sidebar.toggle(
-    "Refund sensitivity (-INR 34.44/night order)",
-    value=True,
-)
-show_raw_tables = st.sidebar.checkbox("Show underlying data tables", value=False)
 
-if not selected_cities:
-    selected_cities = CITY_DF["city"].tolist()
-if not selected_bands:
-    selected_bands = HOUR_BAND_DF["hour_band"].tolist()
 
-filtered_bands = HOUR_BAND_DF[HOUR_BAND_DF["hour_band"].isin(selected_bands)].copy()
-filtered_cities = CITY_DF[CITY_DF["city"].isin(selected_cities)].copy()
+def pick(label, col, default=None):
+    options = sorted(df[col].unique())
+    return st.sidebar.multiselect(label, options, default=default or options)
+
+
+launch_weeks = sorted(df.loc[df.since_launch, "week"].unique())
+cities = pick("Cities", "city")
+bands = pick("Hour bands", "hour_band")
+weeks = pick("Week starting (default: since launch)", "week", launch_weeks)
+groups = pick("Experiment group", "experiment_group")
+show_refunds = st.sidebar.toggle("Refund sensitivity (deduct full refunds)", value=False)
+
+f = df[df.city.isin(cities) & df.hour_band.isin(bands)
+       & df.week.isin(weeks) & df.experiment_group.isin(groups)].copy()
+if f.empty:
+    st.warning("No orders match these filters.")
+    st.stop()
+if show_refunds:
+    f["margin"] = f.margin - f.refund_amt
+
+
+def summarise(d, by):
+    g = d.groupby(by)
+    out = g.agg(orders=("order_id", "size"), gmv=("gmv", "sum"), aov=("gmv", "mean"),
+                margin_per_order=("margin", "mean"), on_time_pct=("on_time", "mean"))
+    out["on_time_pct"] *= 100
+    repeat = d.groupby([by, "customer"]).size() >= 2
+    out["repeat_pct"] = repeat.groupby(level=0).mean() * 100
+    return out.round(2)
+
 
 # Header
 st.markdown(
@@ -147,103 +151,60 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-with st.expander("Data & Experiment Caveats", expanded=False):
+with st.expander("Data & Experiment Caveats"):
     st.markdown(
-        """
-        <div class="caveat-box">
-            <strong>1. Refund exclusion (Q6):</strong> Base night margin (-INR 21.52) excludes customer refunds, which sit outside the base formula.
-            With refund sensitivity enabled (default for CFO review), night margin drops to -INR 34.44 per order.<br>
-            <strong>2. Cohort imbalance (signup_age_days):</strong> Control and free-delivery groups differ by -2.95 days (p = 0.0088).
-            Raw lift is treated as directional; regression-adjusted effects (-12.47 night margin, -7.10 all margin) are the primary decision metric.
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-# KPI row
-night_margin_display = -34.44 if include_refund_sensitivity else -21.52
-c1, c2, c3, c4 = st.columns(4)
-with c1:
-    st.markdown(
-        f"""<div class="kpi-card kpi-loss">
-            <div class="kpi-label">Night Margin / Order</div>
-            <div class="kpi-val">-INR {abs(night_margin_display):.2f}</div>
-            <div class="kpi-sub">{"Refunds included (base: -INR 21.52)" if include_refund_sensitivity else "Base excl. refunds (sens: -INR 34.44)"}</div>
-        </div>""",
-        unsafe_allow_html=True,
-    )
-with c2:
-    st.markdown(
-        """<div class="kpi-card kpi-profit">
-            <div class="kpi-label">Day Margin / Order</div>
-            <div class="kpi-val">INR 96.00 to 98.42</div>
-            <div class="kpi-sub">Zero fixed night-store overhead</div>
-        </div>""",
-        unsafe_allow_html=True,
-    )
-with c3:
-    st.markdown(
-        """<div class="kpi-card kpi-warn">
-            <div class="kpi-label">Adjusted Night Margin</div>
-            <div class="kpi-val">-12.47</div>
-            <div class="kpi-sub">All margin: -7.10 (signup_age_days adj.)</div>
-        </div>""",
-        unsafe_allow_html=True,
-    )
-with c4:
-    st.markdown(
-        """<div class="kpi-card kpi-warn">
-            <div class="kpi-label">Week 8 Lift (Directional)</div>
-            <div class="kpi-val">-0.03%</div>
-            <div class="kpi-sub">Down from +36.57% in Week 1 (p = 0.994)</div>
+        """<div class="caveat-box">
+        <strong>Refunds:</strong> base margin follows the cost sheet and does not deduct refunds. The sidebar toggle shows the stricter view.<br>
+        <strong>Balance:</strong> groups differ by about 3 days in signup age (p = 0.0088). Adjusting for it does not change the conclusion.<br>
+        <strong>Experiment tab:</strong> covers the whole experiment, so sidebar filters do not change it.
         </div>""",
         unsafe_allow_html=True,
     )
 
-st.write("")
+# KPI cards (all follow the filters)
+repeat_pct = 100 * (f.customer.value_counts() >= 2).mean()
+margin = f.margin.mean()
+cards = [
+    ("Orders", f"{len(f):,}", "kpi-warn"),
+    ("GMV", f"INR {f.gmv.sum() / 1e7:.2f} cr", "kpi-warn"),
+    ("AOV", f"INR {f.gmv.mean():.2f}", "kpi-warn"),
+    ("Margin / order", f"INR {margin:.2f}", "kpi-loss" if margin < 0 else "kpi-profit"),
+    ("Repeat rate", f"{repeat_pct:.2f}%", "kpi-warn"),
+    ("On-time", f"{100 * f.on_time.mean():.2f}%", "kpi-warn"),
+]
+for row in (cards[:3], cards[3:]):
+    for col, (label, value, style) in zip(st.columns(3), row):
+        col.markdown(
+            f'<div class="kpi-card {style}"><div class="kpi-label">{label}</div>'
+            f'<div class="kpi-val">{value}</div></div>',
+            unsafe_allow_html=True,
+        )
+    st.write("")
 
-tab1, tab2, tab3 = st.tabs(["Executive Overview", "City & Break-Even", "Experiment & Novelty"])
+tab1, tab2, tab3, tab4 = st.tabs(
+    ["Executive Overview", "City & Break-Even", "Experiment & Novelty", "Trend & Drill-down"])
 
 with tab1:
     col_donut, col_bridge = st.columns([1, 1.25])
 
     with col_donut:
-        total_orders = int(filtered_bands["orders"].sum())
-        fig_donut = go.Figure(
-            data=[
-                go.Pie(
-                    labels=filtered_bands["hour_band"],
-                    values=filtered_bands["orders"],
-                    hole=0.62,
-                    marker=dict(colors=["#EF4444", "#38BDF8", "#22C55E", "#A855F7"]),
-                    textinfo="label+percent",
-                    hovertemplate="%{label}<br>Orders: %{value:,}<br>Share: %{percent}<extra></extra>",
-                )
-            ]
-        )
+        share = f.hour_band.value_counts().sort_index()
+        colors = {NIGHT: "#EF4444", "06-12": "#38BDF8", "12-18": "#22C55E", "18-24": "#A855F7"}
+        fig_donut = go.Figure(go.Pie(
+            labels=share.index, values=share.values, hole=0.62, sort=False,
+            marker=dict(colors=[colors.get(b, "#64748B") for b in share.index]),
+            textinfo="label+percent"))
         fig_donut.update_layout(
-            title="Order Share by Hour Band",
-            paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="rgba(0,0,0,0)",
-            font=dict(color="#F8FAFC"),
-            showlegend=False,
-            annotations=[
-                dict(
-                    text=f"<b>{total_orders:,}</b><br>Orders",
-                    x=0.5,
-                    y=0.5,
-                    font_size=16,
-                    showarrow=False,
-                )
-            ],
-            margin=dict(t=48, b=20, l=20, r=20),
-        )
-        st.plotly_chart(fig_donut, use_container_width=True)
+            title="Order Share by Hour Band", showlegend=False,
+            paper_bgcolor="rgba(0,0,0,0)", font=dict(color="#F8FAFC"),
+            margin=dict(t=48, b=20, l=20, r=20))
+        st.plotly_chart(fig_donut, width="stretch")
+        st.caption("Bridge on the right: all night orders since launch (not filtered).")
 
     with col_bridge:
         night_row = HOUR_BAND_DF.iloc[0]
-        refund_step = -12.92 if include_refund_sensitivity else 0.0
-        final_val = -34.44 if include_refund_sensitivity else -21.52
+        refund_step = -12.92 if show_refunds else 0.0
+        final_val = -34.44 if show_refunds else -21.52
 
         measures = ["absolute", "relative", "relative", "relative", "total"]
         labels = ["Net Revenue", "Rider Cost", "Packaging", "Store Overhead", "Night Margin"]
@@ -254,7 +215,7 @@ with tab1:
             -night_row["store"],
             final_val,
         ]
-        if include_refund_sensitivity:
+        if show_refunds:
             measures.insert(4, "relative")
             labels.insert(4, "Refund Impact")
             values.insert(4, refund_step)
@@ -284,34 +245,25 @@ with tab1:
             yaxis_title="INR per order",
             margin=dict(t=48, b=20, l=20, r=20),
         )
-        st.plotly_chart(fig_bridge, use_container_width=True)
+        st.plotly_chart(fig_bridge, width="stretch")
 
 with tab2:
     col_city, col_be = st.columns([1.35, 1])
 
     with col_city:
-        fig_city = go.Figure(
-            data=[
-                go.Bar(
-                    x=filtered_cities["city"],
-                    y=filtered_cities["night_margin"],
-                    marker_color=[
-                        "#22C55E" if v > -15 else "#EF4444" for v in filtered_cities["night_margin"]
-                    ],
-                    text=[f"INR {v:.2f}" for v in filtered_cities["night_margin"]],
-                    textposition="outside",
-                )
-            ]
-        )
-        fig_city.update_layout(
-            title="Night Margin per Order by City (INR)",
-            paper_bgcolor="rgba(0,0,0,0)",
-            plot_bgcolor="rgba(0,0,0,0)",
-            font=dict(color="#F8FAFC"),
-            yaxis=dict(zeroline=True, zerolinecolor="#64748B", range=[-65, 10]),
-            margin=dict(t=48, b=20, l=20, r=20),
-        )
-        st.plotly_chart(fig_city, use_container_width=True)
+        night = f[f.hour_band == NIGHT].groupby("city").margin.mean().sort_values(ascending=False)
+        if night.empty:
+            st.info("Select the night hour band and weeks since launch to compare cities.")
+        else:
+            fig_city = go.Figure(go.Bar(
+                x=night.index, y=night.values,
+                marker_color=["#22C55E" if v >= 0 else "#EF4444" for v in night.values],
+                text=[f"INR {v:.2f}" for v in night.values], textposition="outside"))
+            fig_city.update_layout(
+                title="Night Margin per Order by City (INR)",
+                paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                font=dict(color="#F8FAFC"), margin=dict(t=48, b=20, l=20, r=20))
+            st.plotly_chart(fig_city, width="stretch")
 
     with col_be:
         fig_be = go.Figure(
@@ -343,7 +295,7 @@ with tab2:
             yaxis=dict(range=[0, 58]),
             margin=dict(t=48, b=20, l=20, r=20),
         )
-        st.plotly_chart(fig_be, use_container_width=True)
+        st.plotly_chart(fig_be, width="stretch")
 
 with tab3:
     col_adj, col_lift = st.columns([1, 1.4])
@@ -361,14 +313,14 @@ with tab3:
             ]
         )
         fig_adj.update_layout(
-            title="Primary Regression-Adjusted Effects",
+            title="Free minus Control, INR per Assigned User (8 weeks)",
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
             font=dict(color="#F8FAFC"),
             yaxis=dict(zeroline=True, zerolinecolor="#64748B", range=[-20, 4]),
             margin=dict(t=48, b=20, l=20, r=20),
         )
-        st.plotly_chart(fig_adj, use_container_width=True)
+        st.plotly_chart(fig_adj, width="stretch")
 
     with col_lift:
         fig_lift = go.Figure()
@@ -398,16 +350,29 @@ with tab3:
             yaxis_title="Orders per user",
             margin=dict(t=48, b=20, l=20, r=20),
         )
-        st.plotly_chart(fig_lift, use_container_width=True)
+        st.plotly_chart(fig_lift, width="stretch")
 
-    st.dataframe(ADJUSTED_EFFECTS_DF, use_container_width=True, hide_index=True)
-    st.dataframe(WEEKLY_DF, use_container_width=True, hide_index=True)
+    st.dataframe(ADJUSTED_EFFECTS_DF, width="stretch", hide_index=True)
+    st.dataframe(WEEKLY_DF, width="stretch", hide_index=True)
 
-if show_raw_tables:
-    st.subheader("Source Tables")
-    st.dataframe(filtered_bands, use_container_width=True, hide_index=True)
-    st.dataframe(filtered_cities, use_container_width=True, hide_index=True)
+with tab4:
+    weekly = summarise(f, "week")
+    metric = st.selectbox("Weekly metric", weekly.columns, index=3)
+    st.line_chart(weekly[metric])
 
-st.caption(
-    f"Parquet status: {'loaded (' + str(parquet_info['rows']) + ' rows)' if parquet_info['loaded'] else 'not found in repo root, using verified summary metrics'}."
-)
+    by = st.radio("Break down by", ["hour_band", "city", "experiment_group"], horizontal=True)
+    st.dataframe(summarise(f, by), width="stretch")
+
+    st.subheader("Drill down: city, store, day, order")
+    city_name = st.selectbox("1. City", sorted(f.city.unique()))
+    in_city = f[f.city == city_name]
+    st.dataframe(summarise(in_city, "store_id"), width="stretch")
+    store = st.selectbox("2. Store", sorted(in_city.store_id.unique()))
+    in_store = in_city[in_city.store_id == store].assign(day=lambda d: d.created_ist.dt.date)
+    days = summarise(in_store, "day")
+    st.dataframe(days, width="stretch")
+    day = st.selectbox("3. Day", days.index)
+    cols = ["order_id", "created_ist", "hour_band", "experiment_group", "gmv",
+            "refund_amt", "on_time", "margin"]
+    st.dataframe(in_store[in_store.day == day][cols].sort_values("created_ist"),
+                 width="stretch", hide_index=True)
