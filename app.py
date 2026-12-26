@@ -1,5 +1,4 @@
 from pathlib import Path
-import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -40,10 +39,10 @@ st.markdown(
             background: rgba(245, 158, 11, 0.10);
             border: 1px solid rgba(245, 158, 11, 0.35);
             border-radius: 10px;
-            padding: 0.7rem 1rem;
+            padding: 0.75rem 1rem;
             color: #FDE68A;
-            font-size: 0.88rem;
-            margin-bottom: 1rem;
+            font-size: 0.9rem;
+            line-height: 1.5;
         }
     </style>
     """,
@@ -85,6 +84,17 @@ WEEKLY_DF = pd.DataFrame(
     }
 )
 
+ADJUSTED_EFFECTS_DF = pd.DataFrame(
+    {
+        "metric": ["Night Margin / User", "All-Hours Margin / User"],
+        "adjusted_effect": [-12.47, -7.10],
+        "interpretation": [
+            "Primary adjusted takeaway after controlling for signup_age_days",
+            "Primary adjusted takeaway across total cohort activity",
+        ],
+    }
+)
+
 PARQUET_PATH = Path(__file__).parent / "dashboard_data.parquet"
 
 
@@ -112,7 +122,7 @@ selected_bands = st.sidebar.multiselect(
 )
 include_refund_sensitivity = st.sidebar.toggle(
     "Refund sensitivity (-INR 34.44/night order)",
-    value=False,
+    value=True,
 )
 show_raw_tables = st.sidebar.checkbox("Show underlying data tables", value=False)
 
@@ -137,15 +147,18 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-st.markdown(
-    """
-    <div class="caveat-box">
-        <strong>Methodological caveats:</strong> (1) Q6 margin excludes refunds (sensitivity drops night margin from -INR 21.52 to -INR 34.44).
-        (2) Experiment groups are imbalanced on <code>signup_age_days</code> (diff -2.95 days, p = 0.0088); regression-adjusted effects are reported alongside raw diffs.
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+with st.expander("Data & Experiment Caveats", expanded=False):
+    st.markdown(
+        """
+        <div class="caveat-box">
+            <strong>1. Refund exclusion (Q6):</strong> Base night margin (-INR 21.52) excludes customer refunds, which sit outside the base formula.
+            With refund sensitivity enabled (default for CFO review), night margin drops to -INR 34.44 per order.<br>
+            <strong>2. Cohort imbalance (signup_age_days):</strong> Control and free-delivery groups differ by -2.95 days (p = 0.0088).
+            Raw lift is treated as directional; regression-adjusted effects (-12.47 night margin, -7.10 all margin) are the primary decision metric.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 # KPI row
 night_margin_display = -34.44 if include_refund_sensitivity else -21.52
@@ -155,7 +168,7 @@ with c1:
         f"""<div class="kpi-card kpi-loss">
             <div class="kpi-label">Night Margin / Order</div>
             <div class="kpi-val">-INR {abs(night_margin_display):.2f}</div>
-            <div class="kpi-sub">{"Refunds deducted" if include_refund_sensitivity else "Base (refunds excluded)"}</div>
+            <div class="kpi-sub">{"Refunds included (base: -INR 21.52)" if include_refund_sensitivity else "Base excl. refunds (sens: -INR 34.44)"}</div>
         </div>""",
         unsafe_allow_html=True,
     )
@@ -171,16 +184,16 @@ with c2:
 with c3:
     st.markdown(
         """<div class="kpi-card kpi-warn">
-            <div class="kpi-label">Store Break-Even Gap</div>
-            <div class="kpi-val">32.7 / 47.2</div>
-            <div class="kpi-sub">44.3% short of needed night orders</div>
+            <div class="kpi-label">Adjusted Night Margin</div>
+            <div class="kpi-val">-12.47</div>
+            <div class="kpi-sub">All margin: -7.10 (signup_age_days adj.)</div>
         </div>""",
         unsafe_allow_html=True,
     )
 with c4:
     st.markdown(
         """<div class="kpi-card kpi-warn">
-            <div class="kpi-label">Week 8 Lift</div>
+            <div class="kpi-label">Week 8 Lift (Directional)</div>
             <div class="kpi-val">-0.03%</div>
             <div class="kpi-sub">Down from +36.57% in Week 1 (p = 0.994)</div>
         </div>""",
@@ -252,7 +265,10 @@ with tab1:
                 measure=measures,
                 x=labels,
                 y=values,
-                text=[f"{v:+.1f}" if i > 0 and i < len(values) - 1 else f"{v:.1f}" for i, v in enumerate(values)],
+                text=[
+                    f"{v:+.1f}" if 0 < i < len(values) - 1 else f"{v:.1f}"
+                    for i, v in enumerate(values)
+                ],
                 textposition="outside",
                 connector=dict(line=dict(color="#475569")),
                 increasing=dict(marker=dict(color="#22C55E")),
@@ -320,7 +336,7 @@ with tab2:
         )
         fig_be.update_layout(
             barmode="group",
-            title="Night Break-Even Volume Gap",
+            title="Night Break-Even Volume Gap (32.7 vs 47.2)",
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
             font=dict(color="#F8FAFC"),
@@ -330,35 +346,61 @@ with tab2:
         st.plotly_chart(fig_be, use_container_width=True)
 
 with tab3:
-    fig_lift = go.Figure()
-    fig_lift.add_trace(
-        go.Scatter(
-            x=WEEKLY_DF["week"],
-            y=WEEKLY_DF["control"],
-            mode="lines+markers",
-            name="Control (INR 25 fee)",
-            line=dict(color="#94A3B8", width=2.5),
-        )
-    )
-    fig_lift.add_trace(
-        go.Scatter(
-            x=WEEKLY_DF["week"],
-            y=WEEKLY_DF["free_delivery"],
-            mode="lines+markers",
-            name="Free Delivery (INR 0 fee)",
-            line=dict(color="#22C55E", width=3),
-        )
-    )
-    fig_lift.update_layout(
-        title="Weekly Night Orders per Assigned User (Novelty Decay Check)",
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(color="#F8FAFC"),
-        yaxis_title="Orders per user",
-        margin=dict(t=48, b=20, l=20, r=20),
-    )
-    st.plotly_chart(fig_lift, use_container_width=True)
+    col_adj, col_lift = st.columns([1, 1.4])
 
+    with col_adj:
+        fig_adj = go.Figure(
+            data=[
+                go.Bar(
+                    x=ADJUSTED_EFFECTS_DF["metric"],
+                    y=ADJUSTED_EFFECTS_DF["adjusted_effect"],
+                    marker_color=["#EF4444", "#F59E0B"],
+                    text=[f"{v:.2f}" for v in ADJUSTED_EFFECTS_DF["adjusted_effect"]],
+                    textposition="outside",
+                )
+            ]
+        )
+        fig_adj.update_layout(
+            title="Primary Regression-Adjusted Effects",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(color="#F8FAFC"),
+            yaxis=dict(zeroline=True, zerolinecolor="#64748B", range=[-20, 4]),
+            margin=dict(t=48, b=20, l=20, r=20),
+        )
+        st.plotly_chart(fig_adj, use_container_width=True)
+
+    with col_lift:
+        fig_lift = go.Figure()
+        fig_lift.add_trace(
+            go.Scatter(
+                x=WEEKLY_DF["week"],
+                y=WEEKLY_DF["control"],
+                mode="lines+markers",
+                name="Control (INR 25 fee)",
+                line=dict(color="#94A3B8", width=2.5),
+            )
+        )
+        fig_lift.add_trace(
+            go.Scatter(
+                x=WEEKLY_DF["week"],
+                y=WEEKLY_DF["free_delivery"],
+                mode="lines+markers",
+                name="Free Delivery (INR 0 fee)",
+                line=dict(color="#22C55E", width=3),
+            )
+        )
+        fig_lift.update_layout(
+            title="Weekly Night Orders per User (Directional Raw Lift)",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(color="#F8FAFC"),
+            yaxis_title="Orders per user",
+            margin=dict(t=48, b=20, l=20, r=20),
+        )
+        st.plotly_chart(fig_lift, use_container_width=True)
+
+    st.dataframe(ADJUSTED_EFFECTS_DF, use_container_width=True, hide_index=True)
     st.dataframe(WEEKLY_DF, use_container_width=True, hide_index=True)
 
 if show_raw_tables:
