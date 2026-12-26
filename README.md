@@ -1,4 +1,4 @@
-# 🌙 Zippto Night Owl
+# 🦉 Zippto Night Owl
 
 **An end-to-end analytics and experimentation workflow combining DuckDB SQL cleaning, statistical experimentation and a Streamlit CFO dashboard.**
 
